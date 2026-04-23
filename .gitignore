@@ -1,0 +1,28 @@
+# Workspaces generados (contienen configs locales del usuario)
+agents/
+
+# Logs de ejecución
+logs/
+
+# Runs de fases con outputs temporales
+phases/*/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Entornos
+.env
+.env.*
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*.swo

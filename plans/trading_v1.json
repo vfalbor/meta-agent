@@ -1,0 +1,77 @@
+{
+  "name": "trading_v1",
+  "description": "Mejora del sistema Trading Predictor (tokenstree.es) por fases: auditoria, metricas profesionales, calibracion, walk-forward, ensemble, position sizing y tests.",
+  "global_context": "Sistema bajo trabajo: TRADING PREDICTOR publicado en https://tokenstree.es .\nCodigo en produccion: /opt/trading-web/ del servidor primary 212.227.107.245 (user vfalbor, password \"Nasalapa1.\").\nArchivos clave: app.py (Flask), quant_engine.py (GBM, Merton, GARCH, Kalman, HMM, ensemble), agents.py (4 analysis agents + master_agent), feeds.py (RSS), data/trading.db (SQLite con tablas predictions, investments, news, quant_predictions).\nSkill local relevante: tokenstree-trading (en ~/.claude/skills/tokenstree-trading/SKILL.md). Activala antes de empezar para tener todo el contexto del sistema.\nOtras skills relevantes segun fase: senior-dev (revision arquitectura/codigo), trading (cuantitativa, backtest, risk), pruebas-senior (QA).\nSeguridad y produccion: cualquier cambio a /opt/trading-web/ requiere backup .bak previo. La BD ya tiene backup en /opt/backups/trading-web/trading-2026-04-17-1301-pre-plan.db .\nVerificacion post-cambio obligatoria: curl -s -o /dev/null -w \"%{http_code}\\n\" https://tokenstree.es/ y https://tokenstree.es/report deben devolver 200, y curl -s https://tokenstree.es/report | head -5 debe contener Informe Diario.\nSi en cualquier fase encuentras un blocker o riesgo de produccion no resoluble, documentalo y para la fase, no fuerces.",
+  "phases": [
+    {
+      "name": "00_audit",
+      "task": "Audita exhaustivamente el sistema Trading Predictor. Conecta por SSH a 212.227.107.245 (user vfalbor, pass Nasalapa1.) y revisa /opt/trading-web/. Especificamente: (1) lee app.py, quant_engine.py, agents.py, feeds.py y los templates; (2) inspecciona el schema de data/trading.db y las ultimas 200 predicciones evaluadas; (3) descarga el ultimo informe con curl -s https://tokenstree.es/report ; (4) compara los modelos implementados con sus claims (p.ej. la funcion hmm_regime no es un HMM real, GARCH tiene parametros hardcoded). Produce un fichero AUDIT.md con: (a) inventario de modulos y responsabilidades, (b) hallazgos categorizados como CRITICAL/MAJOR/MINOR, (c) metricas observadas en el informe (hit rate por modelo, calibracion por bucket, sesgo direccional), (d) propuestas concretas de mejora con prioridad, (e) estimacion de esfuerzo. NO modifiques nada, solo audita y documenta. Guarda AUDIT.md en el workspace y muestra su contenido al final.",
+      "skill_hints": ["senior-dev", "trading", "tokenstree-trading"],
+      "depends_on": [],
+      "read_only": true,
+      "timeout_seconds": 1500,
+      "success_criteria": "El output debe contener un AUDIT.md visible con al menos las secciones: Inventario, Hallazgos (CRITICAL/MAJOR/MINOR), Metricas observadas, Propuestas priorizadas. Debe identificar al menos los problemas conocidos (calibracion invertida, hit_rate <50%, GARCH hardcoded, HMM proxy). No debe haber editado /opt/trading-web/.",
+      "optional": false
+    },
+    {
+      "name": "10_pro_metrics",
+      "task": "Anade metricas profesionales al informe diario y al modulo de evaluacion. Crea /opt/trading-web/metrics_pro.py con funciones: sharpe_ratio(returns, rf=0.0, periods=252), sortino_ratio(returns, rf=0.0), calmar_ratio(returns), max_drawdown(equity_curve), profit_factor(trades), win_rate(trades), expectancy(trades), hit_rate_by_confidence_bucket(predictions). Implementa pure-Python (no requerir scipy/sklearn). Anade tests inline (if __name__ == '__main__') con casos sinteticos (curva monotonia creciente debe dar Sharpe>0, etc.). Modifica el bloque de generacion del informe (la funcion que produce el markdown del /report - localizala leyendo agents.py o quant_engine.py o donde este; probablemente hay una funcion generate_report o similar) para anadir una seccion '12. Metricas Profesionales' con: Sharpe (anualizado) sobre la curva equivalente de retornos predichos vs reales, Sortino, MaxDD, Profit Factor, Hit Rate global y por bucket. Backup obligatorio de cada archivo modificado a /opt/backups/trading-web/<file>.YYYYMMDD-HHMM.bak. Despues de aplicar, fuerza regeneracion del informe (curl -X POST https://tokenstree.es/api/report/generate) y verifica que /report devuelve 200 y contiene la nueva seccion.",
+      "skill_hints": ["trading", "senior-dev", "tokenstree-trading"],
+      "depends_on": ["00_audit"],
+      "read_only": false,
+      "timeout_seconds": 2400,
+      "success_criteria": "El archivo /opt/trading-web/metrics_pro.py existe y tiene tests internos que pasan. El /report devuelve 200 y contiene 'Metricas Profesionales' con valores numericos para Sharpe, Sortino, MaxDD, Profit Factor. Backup .bak creado para cada archivo tocado.",
+      "optional": false
+    },
+    {
+      "name": "20_calibration",
+      "task": "Implementa calibracion isotonic de la confidence de las predicciones. Crea /opt/trading-web/calibration.py con: (1) clase IsotonicCalibrator que se entrena con (raw_confidence, hit) y mapea a calibrated_confidence; (2) funcion train_from_db() que lee predictions WHERE evaluated=1 (al menos 200 muestras) y entrena el calibrador; (3) funcion calibrate(raw_conf) que aplica el mapeo aprendido. Persiste el modelo entrenado en /opt/trading-web/data/calibrator.json (no usar pickle por seguridad). Modifica agents.py (master_agent o donde se calcule la confidence final) para aplicar el calibrador SOLO a NUEVAS predicciones - no toques las predictions historicas en la BD. Anade en el informe la seccion '13. Calibracion (post-isotonic)' con la nueva curva confianza vs hit_rate. Implementacion pure-Python: PAV algorithm para isotonic. Backups obligatorios.",
+      "skill_hints": ["trading", "senior-dev", "tokenstree-trading"],
+      "depends_on": ["00_audit"],
+      "read_only": false,
+      "timeout_seconds": 2400,
+      "success_criteria": "calibration.py existe, train_from_db() corre sin errores y produce calibrator.json. Las nuevas predicciones tienen confidence calibrada. El bucket 80%+ del informe muestra hit_rate>=70% (o se documenta por que no es posible con datos disponibles).",
+      "optional": false
+    },
+    {
+      "name": "30_walkforward",
+      "task": "Implementa backtesting walk-forward riguroso. Crea /opt/trading-web/backtest_engine.py con: (1) funcion walk_forward_backtest(symbol, model_fn, train_window=180, test_window=20, step=20, start_date, end_date) que itera ventanas, en cada ventana entrena con train y predice test, sin lookahead; (2) funcion backtest_all_models(symbol_list, models) que aplica walk-forward a la lista de modelos (gbm_simulation, monte_carlo_jump, kalman_trend, hmm_regime); (3) funcion summarize_backtest(results) que devuelve por modelo: hit_rate, sharpe, sortino, max_drawdown, profit_factor, n_trades. Persiste resultados en una nueva tabla SQL backtest_runs (id, run_at, symbol, model, train_window, test_window, metrics_json). Anade endpoint /backtest en app.py que lista las runs y endpoint POST /api/backtest/run que dispara una nueva run en background (threading). Backup de app.py obligatorio.",
+      "skill_hints": ["trading", "senior-dev", "tokenstree-trading"],
+      "depends_on": ["00_audit"],
+      "read_only": false,
+      "timeout_seconds": 3000,
+      "success_criteria": "backtest_engine.py existe y tiene tests internos. La tabla backtest_runs se crea en la BD. /backtest devuelve 200 (lista vacia es valida si no hay runs todavia). POST /api/backtest/run devuelve 200 + run_id. Una run sintetica con datos cortos (60 dias, 1 simbolo) completa en menos de 60s.",
+      "optional": false
+    },
+    {
+      "name": "40_stacking_ensemble",
+      "task": "Reemplaza el ensemble actual (mean-variance simple) por stacking real. En quant_engine.py crea funcion stacking_ensemble(features) donde features son las predicciones de cada modelo individual (gbm, merton, kalman, hmm_proxy, garch) + RSI/MACD del agente tecnico + sentimiento. Usa Ridge regression de sklearn (ya importado en el codigo, con fallback graceful) para entrenar el meta-modelo sobre el historico de predicciones evaluadas. Persiste pesos en data/ensemble_weights.json. El stacking debe superar al mejor modelo individual en el backtest walk-forward de la fase 30. Si sklearn no esta disponible, implementa minimum-variance combination con cov_matrix estimada por shrinkage (Ledoit-Wolf simplificado, pure-Python). Modifica master_agent o donde se haga el ensemble para usar la nueva funcion. Backup obligatorio.",
+      "skill_hints": ["trading", "senior-dev", "tokenstree-trading"],
+      "depends_on": ["10_pro_metrics", "30_walkforward"],
+      "read_only": false,
+      "timeout_seconds": 2700,
+      "success_criteria": "El nuevo stacking_ensemble esta integrado y se usa en master_agent. En el backtest walk-forward, el ensemble tiene Sharpe>=max(modelos individuales) o se documenta por que (datos insuficientes, etc.). ensemble_weights.json existe.",
+      "optional": false
+    },
+    {
+      "name": "50_position_sizing",
+      "task": "Anade gestion de riesgo profesional. Crea /opt/trading-web/risk.py con: (1) kelly_fraction(win_prob, win_loss_ratio, fraction=0.25) - Kelly fraccional con cap; (2) volatility_target_size(target_vol_annual, asset_vol_annual) - position size para vol-target; (3) correlation_adjusted_weights(target_weights, corr_matrix, max_weight=0.20) - reduce concentracion. En agents.py modifica master_agent para que la field 'allocation' use estas funciones combinadas (Kelly inicial, vol target ajusta, correlation cap final). Anade campo kelly_size y risk_score (0-100) a la tabla predictions y al informe en una nueva seccion '14. Sizing y Riesgo'. NO modifiques posiciones en la tabla investments existentes - solo aplica a NUEVAS predicciones. Backups.",
+      "skill_hints": ["trading", "senior-dev", "tokenstree-trading"],
+      "depends_on": ["20_calibration"],
+      "read_only": false,
+      "timeout_seconds": 2400,
+      "success_criteria": "risk.py existe con las 3 funciones. predictions tiene columnas kelly_size y risk_score (ALTER TABLE no destructivo). El informe muestra la nueva seccion. Las nuevas predicciones tienen valores no nulos en kelly_size.",
+      "optional": false
+    },
+    {
+      "name": "60_tests_smoke",
+      "task": "Anade suite de tests minima. Crea /opt/trading-web/tests/ con: test_quant_engine.py (cada modelo cuantitativo con datos sinteticos: monotonia creciente debe dar prob_up>0.5, etc.), test_agents.py (technical_agent con OHLCV mock devuelve score 0-100), test_metrics_pro.py (cada metrica con casos conocidos), test_calibration.py, test_backtest_engine.py, test_risk.py. Usa unittest puro (no requiere pytest). Anade /opt/trading-web/run_tests.sh que ejecuta python3 -m unittest discover tests/ y devuelve exit code adecuado. Anade smoke test de produccion: scripts/smoke_prod.sh que hace curl a /, /report, /history, /api/prices y verifica 200 + contenido minimo. Configura cron horario en el servidor para correr smoke_prod.sh y avisar si falla.",
+      "skill_hints": ["pruebas-senior", "senior-dev", "tokenstree-trading"],
+      "depends_on": ["10_pro_metrics", "20_calibration", "30_walkforward", "40_stacking_ensemble", "50_position_sizing"],
+      "read_only": false,
+      "timeout_seconds": 2400,
+      "success_criteria": "tests/ existe con al menos 6 ficheros test_*.py. run_tests.sh corre con exit 0. smoke_prod.sh existe y devuelve 0 (todas las URLs OK). Cron configurado y visible con crontab -l.",
+      "optional": false
+    }
+  ]
+}
